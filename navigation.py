@@ -1,8 +1,78 @@
 import bpy
 
+
+# Blender 的编辑器菜单分类不对 Python 暴露，使用对应的编辑器键位映射。
+_GENERAL_ALT_LEFT = (
+    ("3D View", "VIEW_3D", "view3d.rotate"),
+    ("Image", "IMAGE_EDITOR", "image.view_pan"),
+    ("Node Editor", "NODE_EDITOR", "view2d.pan"),
+    ("Sequencer", "SEQUENCE_EDITOR", "view2d.pan"),
+    ("Preview", "SEQUENCE_EDITOR", "view2d.pan"),
+    ("Clip Editor", "CLIP_EDITOR", "clip.view_pan"),
+)
+_ANIMATION_ALT_LEFT = (
+    ("Dopesheet", "DOPESHEET_EDITOR", "view2d.pan"),
+    ("Graph Editor", "GRAPH_EDITOR", "view2d.pan"),
+    ("NLA Editor", "NLA_EDITOR", "view2d.pan"),
+)
+_alt_left_keymaps = []
+_keyframe_wheel_keymaps = []
+
+
+class MAYANAV_OT_jump_keyframe(bpy.types.Operator):
+    bl_idname = "maya_nav.jump_keyframe"
+    bl_label = "Jump to Keyframe"
+
+    next: bpy.props.BoolProperty(default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            context.area is not None
+            and context.scene is not None
+            and context.scene.maya_nav_enabled
+            and bpy.ops.screen.keyframe_jump.poll()
+        )
+
+    def execute(self, context):
+        area = context.area
+        if area.type == 'GRAPH_EDITOR' or (
+            area.type == 'DOPESHEET_EDITOR' and area.ui_type != 'TIMELINE'
+        ):
+            return bpy.ops.screen.keyframe_jump(next=self.next)
+
+        scene = context.scene
+        selected_only = scene.show_keys_from_selected_only
+        try:
+            if not selected_only:
+                scene.show_keys_from_selected_only = True
+
+            # 在 3D 视图中沿用当前工作区时间线的可见关键帧。
+            if area.type == 'VIEW_3D':
+                for timeline in context.screen.areas:
+                    if timeline.ui_type == 'TIMELINE':
+                        region = next(region for region in timeline.regions if region.type == 'WINDOW')
+                        with context.temp_override(area=timeline, region=region):
+                            return bpy.ops.screen.keyframe_jump(next=self.next)
+
+                # 工作区没有时间线时，Blender 原生跳转使用活动物体。
+                obj = context.active_object
+                if not obj or not obj.select_get() or not obj.visible_get():
+                    return {'CANCELLED'}
+
+            return bpy.ops.screen.keyframe_jump(next=self.next)
+        finally:
+            if not selected_only:
+                scene.show_keys_from_selected_only = selected_only
+
+
+
 # --- 核心逻辑：动态开关快捷键 ---
 
 def toggle_maya_nav_keymaps(is_enabled):
+    for _keymap, item in _alt_left_keymaps:
+        item.active = is_enabled
+
     wm = bpy.context.window_manager
     # 获取插件相关的按键配置
     kc = wm.keyconfigs.addon
@@ -45,22 +115,6 @@ def toggle_maya_nav_keymaps(is_enabled):
             if kmi.type == 'MIDDLEMOUSE' and kmi.alt and not kmi.ctrl and kmi.idname == "image.view_pan":
                 kmi.active = is_enabled
     
-    # Frames 键位映射（用于帧操作）
-    km_frames = kc.keymaps.get('Frames')
-    if km_frames:
-        for kmi in km_frames.keymap_items:
-            # 找到我们注册的 ALT+Q 和 ALT+E 关键帧跳转操作
-            if kmi.type in ['Q', 'E'] and kmi.alt and kmi.idname == "screen.keyframe_jump":
-                kmi.active = is_enabled
-            # 找到我们注册的 CTRL+SHIFT+空格键时间线跳转操作
-            if (
-                kmi.type == 'SPACE'
-                and kmi.ctrl
-                and kmi.shift
-                and kmi.idname == "screen.frame_jump"
-            ):
-                kmi.active = is_enabled
-    
     # Animation 键位映射（用于动画操作）
     km_anim_channels = kc.keymaps.get('Animation')
     if km_anim_channels:
@@ -88,9 +142,6 @@ def toggle_maya_nav_keymaps(is_enabled):
 def update_maya_nav(self, context):
     """当顶部按钮被点击时触发"""
     is_enabled = context.scene.maya_nav_enabled
-    
-    # 1. 切换模拟三键鼠标
-    context.preferences.inputs.use_mouse_emulate_3_button = is_enabled
     
     # 2. 切换缩放轴向 (开启时设为水平滑动)
     if is_enabled:
@@ -124,10 +175,12 @@ def register():
         bpy.types.TOPBAR_HT_upper_bar.append(draw_nav_button)
         return
 
+    bpy.utils.register_class(MAYANAV_OT_jump_keyframe)
+
     # 1. 注册场景变量
     bpy.types.Scene.maya_nav_enabled = bpy.props.BoolProperty(
         name="Maya Navigation",
-        description="开启后使用 Alt+右键 左右滑动缩放，Alt+中键平移视图，Alt+Ctrl+中键切换正交视图",
+        description="开启后可在常规和动画编辑器使用 Alt+左键拖动导航，也可使用 Alt+右键缩放、Alt+中键平移和 Alt+Ctrl+中键切换正交视图",
         default=True,
         update=update_maya_nav
     )
@@ -135,7 +188,25 @@ def register():
     # 2. 注册快捷键 (初始状态为关闭)
     wm = bpy.context.window_manager
     kc = wm.keyconfigs.addon
-    if kc:  
+    if kc:
+        for name, space_type, operator in _GENERAL_ALT_LEFT + _ANIMATION_ALT_LEFT:
+            keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
+            item = keymap.keymap_items.new(operator, 'LEFTMOUSE', 'CLICK_DRAG', alt=True)
+            _alt_left_keymaps.append((keymap, item))
+
+        for name, space_type in (
+            ("3D View", "VIEW_3D"),
+            ("Dopesheet", "DOPESHEET_EDITOR"),
+            ("Graph Editor", "GRAPH_EDITOR"),
+        ):
+            keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
+            for event, forward in (('WHEELUPMOUSE', False), ('WHEELDOWNMOUSE', True)):
+                item = keymap.keymap_items.new(
+                    MAYANAV_OT_jump_keyframe.bl_idname, event, 'PRESS', alt=True, ctrl=True
+                )
+                item.properties.next = forward
+                _keyframe_wheel_keymaps.append((keymap, item))
+
         # 获取或创建 3D View 键位映射（用于 3D 操作）
         km_3dview = kc.keymaps.get('3D View')
         if not km_3dview:
@@ -199,29 +270,6 @@ def register():
         kmi_zoom_image = km_image.keymap_items.new("image.view_zoom", 'RIGHTMOUSE', 'PRESS', alt=True)
         kmi_zoom_image.active = True
         
-        # 添加 Frames 键位映射 (帧的类别)
-        km_frames = kc.keymaps.get('Frames')
-        if not km_frames:
-            km_frames = kc.keymaps.new(name='Frames', space_type='EMPTY')
-        
-        # 为 screen.keyframe_jump 注册 ALT+Q (上一个关键帧)
-        kmi_keyframe_prev = km_frames.keymap_items.new("screen.keyframe_jump", 'Q', 'PRESS', alt=True)
-        kmi_keyframe_prev.properties.next = False  # 上一个关键帧
-        kmi_keyframe_prev.active = True
-        
-        # 为 screen.keyframe_jump 注册 ALT+E (下一个关键帧)
-        kmi_keyframe_next = km_frames.keymap_items.new("screen.keyframe_jump", 'E', 'PRESS', alt=True)
-        kmi_keyframe_next.properties.next = True   # 下一个关键帧
-        kmi_keyframe_next.active = True
-
-        # 为 screen.frame_jump 注册 CTRL+SHIFT+空格键 (跳转到时间线开始)
-        kmi_frame_start_ctrl = km_frames.keymap_items.new(
-            "screen.frame_jump", 'SPACE', 'PRESS', ctrl=True, shift=True
-        )
-        kmi_frame_start_ctrl.properties.end = False
-        kmi_frame_start_ctrl.active = True
-
-        
         # 添加 Animation 键位映射 (动画的类别)
         km_anim_channels = kc.keymaps.get('Animation')
         if not km_anim_channels:
@@ -260,6 +308,15 @@ def register():
     bpy.types.TOPBAR_HT_upper_bar.append(draw_nav_button)
 
 def unregister():
+    for keymap, item in _keyframe_wheel_keymaps:
+        keymap.keymap_items.remove(item)
+    _keyframe_wheel_keymaps.clear()
+    bpy.utils.unregister_class(MAYANAV_OT_jump_keyframe)
+
+    for keymap, item in _alt_left_keymaps:
+        keymap.keymap_items.remove(item)
+    _alt_left_keymaps.clear()
+
     # 清理 UI
     try:
         bpy.types.TOPBAR_HT_upper_bar.remove(draw_nav_button)
@@ -303,26 +360,6 @@ def unregister():
                     kmis_to_remove.append(kmi)
             for kmi in kmis_to_remove:
                 km_image.keymap_items.remove(kmi)
-        
-        # 清理 Frames 键位映射 (帧操作)
-        km_frames = kc.keymaps.get('Frames')
-        if km_frames:
-            kmis_to_remove = []
-            for kmi in km_frames.keymap_items:
-                # 找到我们注册的 ALT+Q、ALT+E 和 CTRL+SHIFT+空格键操作
-                if (
-                    (kmi.type in ['Q', 'E'] and kmi.alt and kmi.idname == "screen.keyframe_jump")
-                    or (
-                        kmi.type == 'SPACE'
-                        and kmi.ctrl
-                        and kmi.shift
-                        and kmi.idname == "screen.frame_jump"
-                    )
-                ):
-                    kmis_to_remove.append(kmi)
-
-            for kmi in kmis_to_remove:
-                km_frames.keymap_items.remove(kmi)
         
         # 清理 Animation Channels 键位映射 (动画操作)
         km_anim_channels = kc.keymaps.get('Animation')

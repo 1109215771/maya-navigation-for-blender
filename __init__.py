@@ -8,14 +8,12 @@ bl_info = {
     "category": "Interface",
 }
 
-from . import  navigation
+from . import navigation
 
 
 def register():
     navigation.register()
-    keymap.register()
 
 
 def unregister():
-    keymap.unregister()
     navigation.unregister()
