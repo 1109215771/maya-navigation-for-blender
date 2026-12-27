@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "maya_navigation"
-version = "1.4.8"
+version = "1.6.5"
 name = "Viewport Navigation"
 tagline = "Use Maya or ZBrush viewport navigation presets"
 maintainer = "Liya"

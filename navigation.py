@@ -6,19 +6,28 @@ import bpy
 
 
 # Blender 的编辑器菜单分类不对 Python 暴露，使用对应的编辑器键位映射。
-_GENERAL_ALT_LEFT = (
-    ("3D View", "VIEW_3D", "view3d.rotate"),
+_PAN_2D_KEYMAPS = (
     ("Image", "IMAGE_EDITOR", "image.view_pan"),
     ("Node Editor", "NODE_EDITOR", "view2d.pan"),
     ("Sequencer", "SEQUENCE_EDITOR", "view2d.pan"),
     ("Preview", "SEQUENCE_EDITOR", "view2d.pan"),
     ("Clip Editor", "CLIP_EDITOR", "clip.view_pan"),
-)
-_ANIMATION_ALT_LEFT = (
     ("Dopesheet", "DOPESHEET_EDITOR", "view2d.pan"),
     ("Graph Editor", "GRAPH_EDITOR", "view2d.pan"),
     ("NLA Editor", "NLA_EDITOR", "view2d.pan"),
 )
+_CANVAS_KEYMAPS = {space: name for name, space, _ in _PAN_2D_KEYMAPS if name != 'Preview'}
+_PANEL_REGIONS = {'UI', 'TOOLS', 'TOOL_PROPS', 'NAVIGATION_BAR', 'ASSET_SHELF'}
+# Only needed to replay a click after the shared View2D handler saw the press.
+_LIST_CLICK_KEYMAPS = {
+    'OUTLINER': ('Outliner',),
+    'PROPERTIES': ('Property Editor',),
+    'PREFERENCES': ('Preferences',),
+    'FILE_BROWSER': ('File Browser', 'File Browser Main'),
+    'SPREADSHEET': ('Spreadsheet Generic',),
+    'INFO': ('Info',),
+    'CONSOLE': ('Console',),
+}
 _VIEW3D_MODE_KEYMAPS = {
     'OBJECT': 'Object Mode',
     'EDIT_MESH': 'Mesh',
@@ -46,120 +55,68 @@ _VIEW3D_MODE_KEYMAPS = {
 _PAINT_FACE_KEYMAP = 'Paint Face Mask (Weight, Vertex, Texture)'
 _PAINT_VERTEX_KEYMAP = 'Paint Vertex Selection (Weight, Vertex)'
 _VIEW3D_COMMON_KEYMAPS = ('Object Non-modal', '3D View Generic', '3D View')
-_alt_left_keymaps = []
-_alt_middle_pan_keymaps = []
-_alt_right_mouse_keymaps = []
-_axis_keymaps = []
-_right_mouse_orbit_keymaps = []
+_keymaps = []
 _RIGHT_CLICK_DELAY = 0.25
-_NAVIGATION_PRESETS = (
-    (False, True, False, True, True, False, True),  # Maya
-    (True, False, True, False, False, True, False),  # ZBrush
-)
+_SHIFT_KEYS = {'LEFT_SHIFT', 'RIGHT_SHIFT'}
+_ALT_KEYS = {'LEFT_ALT', 'RIGHT_ALT'}
 _NAVIGATION_TYPES = (
-    ('MAYA', "Maya", "应用 Maya 导航预设", 0),
-    ('ZBRUSH', "ZBrush", "应用 ZBrush 导航预设", 1),
+    ('MAYA', "Maya", "使用 Maya 组中的设置", 0),
+    ('ZBRUSH', "ZBrush", "使用 ZBrush 组中的设置", 1),
+    ('CUSTOM', "混合", "同时使用两组设置。同一视图的 Alt＋右键以 ZBrush 设置为先", 2),
 )
-_NAVIGATION_TYPES_WITH_CUSTOM = _NAVIGATION_TYPES + (
-    ('CUSTOM', "自定义", "当前勾选项与预设不同", 2),
+_MAYA_OPTIONS = (
+    "alt_left_mouse_orbit",
+    "maya_alt_left_pan_2d",
+    "alt_middle_mouse_pan",
+    "maya_alt_middle_pan_2d",
+    "maya_alt_right_mouse",
+    "maya_alt_right_release_3d",
+    "maya_alt_right_2d",
+    "maya_alt_right_release_2d",
+    "ctrl_alt_middle_axis",
+)
+_ZBRUSH_OPTIONS = (
+    "sculpt_right_mouse_orbit",
+    "zbrush_right_pan_2d",
+    "zbrush_alt_right_mouse",
+    "zbrush_alt_right_release_3d",
+    "zbrush_alt_right_2d",
+    "zbrush_alt_right_release_2d",
+    "zbrush_ctrl_axis_switch",
 )
 
 
-def _get_navigation_type(self):
-    settings = (
-        self.sculpt_right_mouse_orbit,
-        self.maya_alt_right_mouse,
-        self.zbrush_alt_right_mouse,
-        self.alt_middle_mouse_pan,
-        self.alt_left_mouse_orbit,
-        self.zbrush_ctrl_axis_switch,
-        self.ctrl_alt_middle_axis,
-    )
-    try:
-        return _NAVIGATION_PRESETS.index(settings)
-    except ValueError:
-        return len(_NAVIGATION_PRESETS)
+def _style_enabled(prefs, style):
+    if prefs is None:
+        return style == 'MAYA'
+    return prefs.navigation_type in {style, 'CUSTOM'}
 
 
-def _set_navigation_type(self, value):
-    if value < len(_NAVIGATION_PRESETS):
-        (
-            self.sculpt_right_mouse_orbit,
-            self.maya_alt_right_mouse,
-            self.zbrush_alt_right_mouse,
-            self.alt_middle_mouse_pan,
-            self.alt_left_mouse_orbit,
-            self.zbrush_ctrl_axis_switch,
-            self.ctrl_alt_middle_axis,
-        ) = _NAVIGATION_PRESETS[value]
+def _right_style(prefs, *, is_2d):
+    if _style_enabled(prefs, 'ZBRUSH'):
+        prop = 'zbrush_alt_right_2d' if is_2d else 'zbrush_alt_right_mouse'
+        if getattr(prefs, prop):
+            return 'ZBRUSH'
+    if _style_enabled(prefs, 'MAYA'):
+        prop = 'maya_alt_right_2d' if is_2d else 'maya_alt_right_mouse'
+        if prefs is None or getattr(prefs, prop):
+            return 'MAYA'
+    return None
 
 
-def _navigation_type_items(self, context):
-    if _get_navigation_type(self) == len(_NAVIGATION_PRESETS):
-        return _NAVIGATION_TYPES_WITH_CUSTOM
-    return _NAVIGATION_TYPES
-
-
-def _set_alt_left_active(navigation_enabled):
-    addon = bpy.context.preferences.addons.get(__package__)
-    orbit_enabled = navigation_enabled and (addon is None or addon.preferences.alt_left_mouse_orbit)
-    for _keymap, item in _alt_left_keymaps:
-        item.active = orbit_enabled if item.idname == 'view3d.rotate' else navigation_enabled
-
-
-def _update_alt_left_orbit(self, context):
-    scene = context.scene
-    _set_alt_left_active(scene is None or scene.maya_nav_enabled)
-
-
-def _set_alt_middle_pan_active(maya_nav_enabled):
-    addon = bpy.context.preferences.addons.get(__package__)
-    active = maya_nav_enabled and (addon is None or addon.preferences.alt_middle_mouse_pan)
-    for _keymap, item in _alt_middle_pan_keymaps:
-        item.active = active
-
-
-def _update_alt_middle_pan(self, context):
-    scene = context.scene
-    _set_alt_middle_pan_active(scene is None or scene.maya_nav_enabled)
-
-
-def _update_middle_axis(self, context):
-    for _keymap, item in _axis_keymaps:
-        item.active = self.ctrl_alt_middle_axis
-    if _axis_keymaps:
-        context.window_manager.keyconfigs.update()
-
-
-def _set_alt_right_mouse_active(navigation_enabled):
-    addon = bpy.context.preferences.addons.get(__package__)
-    maya_enabled = addon is None or addon.preferences.maya_alt_right_mouse
-    zbrush_enabled = addon is not None and addon.preferences.zbrush_alt_right_mouse
-    for _keymap, item in _alt_right_mouse_keymaps:
-        if item.ctrl:
-            item.active = navigation_enabled and zbrush_enabled and addon.preferences.zbrush_ctrl_axis_switch
-            continue
-        is_3d = item.idname == MAYANAV_OT_zoom_or_pan.bl_idname
-        item.active = navigation_enabled and (maya_enabled or (is_3d and zbrush_enabled))
-
-
-def _update_alt_right_mouse(context):
-    scene = getattr(context, 'scene', None)
-    _set_alt_right_mouse_active(scene is None or scene.maya_nav_enabled)
-
-
-def _update_maya_alt_right_mouse(self, context):
-    if self.maya_alt_right_mouse and self.zbrush_alt_right_mouse:
-        self.zbrush_alt_right_mouse = False
+def _sync_keymaps(prefs, context):
+    if not _keymaps:
         return
-    _update_alt_right_mouse(context)
-
-
-def _update_zbrush_alt_right_mouse(self, context):
-    if self.zbrush_alt_right_mouse and self.maya_alt_right_mouse:
-        self.maya_alt_right_mouse = False
-        return
-    _update_alt_right_mouse(context)
+    enabled = {
+        prop: _style_enabled(prefs, style) and (prefs is None or getattr(prefs, prop))
+        for style, props in (('MAYA', _MAYA_OPTIONS), ('ZBRUSH', _ZBRUSH_OPTIONS))
+        for prop in props
+    }
+    enabled['alt_right_3d'] = _right_style(prefs, is_2d=False) is not None
+    enabled['alt_right_2d'] = _right_style(prefs, is_2d=True) is not None
+    for _keymap, item, option in _keymaps:
+        item.active = enabled[option]
+    context.window_manager.keyconfigs.update()
 
 
 class MAYANAV_Preferences(bpy.types.AddonPreferences):
@@ -167,81 +124,121 @@ class MAYANAV_Preferences(bpy.types.AddonPreferences):
 
     navigation_type: bpy.props.EnumProperty(
         name="导航类型",
-        items=_navigation_type_items,
-        get=_get_navigation_type,
-        set=_set_navigation_type,
-    )
-
-    # Keep the saved preference name when upgrading from the sculpt-only version.
-    sculpt_right_mouse_orbit: bpy.props.BoolProperty(
-        name="右键拖动旋转视图",
-        description="在 3D 视图中，右键拖动可旋转视图，未拖动时松开右键或按住约 0.25 秒可执行当前模式的右键点击操作",
-        default=False,
-    )
-
-    maya_alt_right_mouse: bpy.props.BoolProperty(
-        name="Alt＋右键（Maya 风格）",
-        description="在 3D 和 2D 编辑器中，Alt＋右键拖动缩放。在 3D 视图中保持右键并松开 Alt 后切换为平移",
-        default=True,
-        update=_update_maya_alt_right_mouse,
-    )
-
-    zbrush_alt_right_mouse: bpy.props.BoolProperty(
-        name="Alt＋右键（ZBrush 风格）",
-        description="在 3D 视图中，Alt＋右键拖动平移，保持右键并松开 Alt 后切换为缩放",
-        default=False,
-        update=_update_zbrush_alt_right_mouse,
-    )
-
-    zbrush_ctrl_axis_switch: bpy.props.BoolProperty(
-        name="ALT+CTRL+右键切换正交视图",
-        description="ZBrush 风格下先按住 Alt＋Ctrl，再用右键拖动，每次按下右键只切换一次相对视图，松开 Ctrl 转为平移",
-        default=False,
-        update=lambda self, context: _update_alt_right_mouse(context),
-    )
-
-    ctrl_alt_middle_axis: bpy.props.BoolProperty(
-        name="ALT+CTRL+中键切换正交视图",
-        description="在 3D 视图中按住 Alt 和 Ctrl，向上、下、左、右拖动中键切换相对正交视图",
-        default=True,
-        update=_update_middle_axis,
-    )
-
-    alt_middle_mouse_pan: bpy.props.BoolProperty(
-        name="Alt＋中键平移视图",
-        description="开启 Viewport Nav 时，在 3D 和 2D 编辑器中用 Alt＋中键拖动平移，关闭后使用当前键位配置的操作",
-        default=True,
-        update=_update_alt_middle_pan,
+        items=_NAVIGATION_TYPES,
+        default='MAYA',
+        update=_sync_keymaps,
     )
 
     alt_left_mouse_orbit: bpy.props.BoolProperty(
-        name="Alt＋左键拖动旋转视图",
-        description="开启 Viewport Nav 时，在 3D 视图中用 Alt＋左键拖动旋转视图",
+        name="Alt＋左键拖动旋转 3D 视图",
         default=True,
-        update=_update_alt_left_orbit,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_left_pan_2d: bpy.props.BoolProperty(
+        name="Alt＋左键拖动平移 2D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    alt_middle_mouse_pan: bpy.props.BoolProperty(
+        name="Alt＋中键拖动平移 3D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_middle_pan_2d: bpy.props.BoolProperty(
+        name="Alt＋中键拖动平移 2D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_right_mouse: bpy.props.BoolProperty(
+        name="Alt＋右键拖动缩放 3D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_right_release_3d: bpy.props.BoolProperty(
+        name="保持右键，松开 Alt 转为平移 3D",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_right_2d: bpy.props.BoolProperty(
+        name="Alt＋右键拖动缩放 2D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    maya_alt_right_release_2d: bpy.props.BoolProperty(
+        name="保持右键，松开 Alt 转为平移 2D",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    ctrl_alt_middle_axis: bpy.props.BoolProperty(
+        name="Alt＋Shift＋中键拖动切换正交视图",
+        description="也可先按住 Alt＋中键，再按 Shift 并按方向拖动",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    sculpt_right_mouse_orbit: bpy.props.BoolProperty(
+        name="右键拖动旋转 3D 视图",
+        description="单击或按住约 0.25 秒不移动时，执行原右键操作",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    zbrush_right_pan_2d: bpy.props.BoolProperty(
+        name="右键拖动平移 2D 视图",
+        description="右键拖动平移时间轴、图像、大纲、属性等视图。单击执行原右键操作。大纲、属性等列表和面板只支持普通右键平移",
+        default=False,
+        update=_sync_keymaps,
+    )
+
+    zbrush_alt_right_mouse: bpy.props.BoolProperty(
+        name="Alt＋右键拖动平移 3D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    zbrush_alt_right_release_3d: bpy.props.BoolProperty(
+        name="保持右键，松开 Alt 转为缩放 3D",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    zbrush_alt_right_2d: bpy.props.BoolProperty(
+        name="Alt＋右键拖动平移 2D 视图",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    zbrush_alt_right_release_2d: bpy.props.BoolProperty(
+        name="保持右键，松开 Alt 转为缩放 2D",
+        default=True,
+        update=_sync_keymaps,
+    )
+
+    zbrush_ctrl_axis_switch: bpy.props.BoolProperty(
+        name="Alt＋Shift＋右键拖动切换正交视图",
+        description="也可在右键旋转时先按 Alt，再按 Shift，按方向拖动切换一次正交视图。松开 Shift 转为平移，松开 Alt 转为缩放",
+        default=True,
+        update=_sync_keymaps,
     )
 
     def draw(self, context):
         self.layout.prop(self, "navigation_type")
-        for title, fields in (
-            ("旋转视图", (
-                ("alt_left_mouse_orbit", "ALT+左键拖动旋转"),
-                ("sculpt_right_mouse_orbit", "右键拖动旋转"),
-            )),
-            ("平移与缩放", (
-                ("maya_alt_right_mouse", "ALT+右键缩放，松开 ALT 平移（Maya）"),
-                ("zbrush_alt_right_mouse", "ALT+右键平移，松开 ALT 缩放（ZBrush）"),
-                ("alt_middle_mouse_pan", "ALT+中键平移"),
-            )),
-            ("正交视图", (
-                ("ctrl_alt_middle_axis", "ALT+CTRL+中键切换正交视图"),
-                ("zbrush_ctrl_axis_switch", "ALT+CTRL+右键切换正交视图"),
-            )),
+        for title, options in (
+            ("Maya 风格", _MAYA_OPTIONS),
+            ("ZBrush 风格", _ZBRUSH_OPTIONS),
         ):
             column = self.layout.box().column(align=True)
             column.label(text=title)
-            for prop, label in fields:
-                column.prop(self, prop, text=label)
+            for prop in options:
+                column.prop(self, prop)
 
 
 class MAYANAV_OT_switch_navigation_type(bpy.types.Operator):
@@ -270,6 +267,8 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
     bl_label = "Right Mouse Orbit"
     bl_options = {'INTERNAL'}
 
+    start_orbit: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
     @classmethod
     def poll(cls, context):
         addon = context.preferences.addons.get(__package__)
@@ -286,6 +285,14 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
         )
 
     def invoke(self, context, event):
+        if self.start_orbit:
+            self._timer = None
+            result = bpy.ops.view3d.rotate('INVOKE_DEFAULT')
+            if 'RUNNING_MODAL' in result:
+                # Watch modifiers ahead of the newly started native rotation.
+                context.window_manager.modal_handler_add(self)
+            return result
+
         self._origin = (event.mouse_x, event.mouse_y)
         inputs = context.preferences.inputs
         self._drag_threshold = (
@@ -302,6 +309,9 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
             self.cancel(context)
             return {'CANCELLED', 'PASS_THROUGH'}
 
+        if self.start_orbit:
+            return self._modal_orbit(context, event)
+
         if event.type == 'RIGHTMOUSE' and event.value == 'RELEASE':
             self.cancel(context)
             if self._dragged(event):
@@ -312,8 +322,7 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
             if not self._dragged(event):
                 return {'RUNNING_MODAL'}
             self.cancel(context)
-            # Blender's native orbit ends on release of the button that invoked it.
-            bpy.ops.view3d.rotate('INVOKE_DEFAULT')
+            bpy.ops.maya_nav.sculpt_right_mouse('INVOKE_DEFAULT', start_orbit=True)
             return {'FINISHED'}
 
         if event.type == 'TIMER' and monotonic() >= self._right_click_at:
@@ -324,6 +333,20 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
             self.cancel(context)
             return {'CANCELLED', 'PASS_THROUGH'}
 
+        return {'PASS_THROUGH'}
+
+    def _modal_orbit(self, context, event):
+        if event.value == 'RELEASE' and event.type == 'RIGHTMOUSE':
+            return {'FINISHED', 'PASS_THROUGH'}
+        if event.value == 'PRESS':
+            if event.type == 'ESC':
+                return {'CANCELLED', 'PASS_THROUGH'}
+            if event.type in _SHIFT_KEYS and event.alt and event.shift:
+                # Alt alone still reaches Blender's native axis snapping.
+                result = bpy.ops.maya_nav.zoom_or_pan('INVOKE_DEFAULT')
+                if 'RUNNING_MODAL' in result:
+                    _pass_native_action(context, 'View3D Rotate Modal', 'CONFIRM', event)
+                    return {'FINISHED', 'PASS_THROUGH'}
         return {'PASS_THROUGH'}
 
     def _dragged(self, event):
@@ -353,39 +376,191 @@ class MAYANAV_OT_right_mouse_orbit(bpy.types.Operator):
             names.append(mode_keymap)
         names.extend(_VIEW3D_COMMON_KEYMAPS)
 
-        keymaps = context.window_manager.keyconfigs.user.keymaps
-        for name in names:
-            keymap = keymaps.get(name)
-            if keymap is None:
+        return _invoke_right_click(context, names, excluded={
+            'brush.stencil_control', 'paint.grab_clone', 'paintcurve.slide',
+        })
+
+
+def _invoke_right_click(context, names, excluded=()):
+    keymaps = context.window_manager.keyconfigs.user.keymaps
+    for name in names:
+        keymap = keymaps.get(name)
+        if keymap is None:
+            continue
+        for item in keymap.keymap_items:
+            modifiers = (item.shift, item.ctrl, item.alt, item.oskey, getattr(item, 'hyper', 0))
+            if (
+                not item.active
+                or item.type != 'RIGHTMOUSE'
+                or item.value not in {'PRESS', 'CLICK', 'ANY'}
+                or item.key_modifier != 'NONE'
+                or (not item.any and 1 in modifiers)
+                or item.idname.startswith('maya_nav.')
+                or item.idname in excluded
+            ):
                 continue
-            for item in keymap.keymap_items:
-                modifiers = (item.shift, item.ctrl, item.alt, item.oskey, getattr(item, 'hyper', 0))
-                if (
-                    not item.active
-                    or item.type != 'RIGHTMOUSE'
-                    or item.value not in {'PRESS', 'CLICK', 'ANY'}
-                    or item.key_modifier != 'NONE'
-                    or (not item.any and 1 in modifiers)
-                    or item.idname in {
-                        cls.bl_idname, 'brush.stencil_control', 'paint.grab_clone', 'paintcurve.slide'
-                    }
-                ):
-                    continue
 
-                group, operator_name = item.idname.split('.', 1)
-                operator = getattr(getattr(bpy.ops, group), operator_name)
-                try:
-                    allowed = operator.poll()
-                except AttributeError:
+            group, operator_name = item.idname.split('.', 1)
+            operator = getattr(getattr(bpy.ops, group), operator_name)
+            try:
+                allowed = operator.poll()
+            except AttributeError:
+                continue
+            if allowed:
+                properties = item.properties
+                arguments = {key: getattr(properties, key) for key in properties.keys()}
+                result = operator('INVOKE_DEFAULT', **arguments)
+                # File selection can pass the same click on to the menu.
+                if item.idname == 'file.select' and 'PASS_THROUGH' in result:
                     continue
-                if allowed:
-                    properties = item.properties
-                    arguments = {key: getattr(properties, key) for key in properties.keys()}
-                    result = operator('INVOKE_DEFAULT', **arguments)
-                    if result & {'FINISHED', 'RUNNING_MODAL', 'INTERFACE'}:
-                        return {'FINISHED'}
+                if result & {'FINISHED', 'RUNNING_MODAL', 'INTERFACE'}:
+                    return {'FINISHED'}
+    return {'FINISHED', 'PASS_THROUGH'}
 
-        return {'FINISHED', 'PASS_THROUGH'}
+
+def _right_click_2d(context, keymap):
+    if keymap == 'Image Paint':
+        # Clone and stencil operations need a fresh press and drag.
+        return _invoke_right_click(
+            context, ('Image Paint', 'Image', 'Image Generic', 'View2D'),
+            excluded={'paint.grab_clone', 'brush.stencil_control'},
+        )
+    if keymap not in {'View2D', 'View2D Buttons List'}:
+        return _invoke_right_click(context, (keymap, 'View2D'))
+
+    space = context.area.type
+    region = context.region.type
+    if region in _PANEL_REGIONS:
+        names = ()
+    elif region == 'CHANNELS':
+        if space == 'SEQUENCE_EDITOR':
+            names = ('Sequencer Channels',)
+        elif space == 'NLA_EDITOR':
+            names = ('NLA Tracks', 'Animation Channels')
+        elif space in {'GRAPH_EDITOR', 'DOPESHEET_EDITOR'}:
+            names = ('Animation Channels',)
+        else:
+            names = ()
+    elif region == 'PREVIEW':
+        names = ('Preview',)
+    elif space in _CANVAS_KEYMAPS:
+        names = (_CANVAS_KEYMAPS[space],)
+    else:
+        names = _LIST_CLICK_KEYMAPS.get(space, ())
+    return _invoke_right_click(context, (*names, keymap))
+
+
+class MAYANAV_OT_navigate_2d(bpy.types.Operator):
+    bl_idname = "maya_nav.navigate_2d"
+    bl_label = "平移或缩放 2D 视图"
+    bl_options = {'INTERNAL', 'BLOCKING'}
+
+    click_keymap: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return (
+            context.scene is not None and context.scene.maya_nav_enabled
+            and context.area is not None and context.region is not None
+            and (context.region.type in _PANEL_REGIONS or (
+                context.area.type != 'VIEW_3D' and context.region.type in {'WINDOW', 'PREVIEW', 'CHANNELS'}
+            ))
+        )
+
+    def invoke(self, context, event):
+        addon = context.preferences.addons.get(__package__)
+        prefs = addon.preferences if addon else None
+        self._threshold = None
+        if self.click_keymap:
+            if not _style_enabled(prefs, 'ZBRUSH') or not prefs.zbrush_right_pan_2d:
+                return {'PASS_THROUGH'}
+            inputs = context.preferences.inputs
+            self._threshold = inputs.drag_threshold_tablet if event.is_tablet else inputs.drag_threshold_mouse
+            self._pan = True
+            self._switch_on_release = False
+        else:
+            # The shared View2D keymap also runs in list editors.
+            if context.area.type not in _CANVAS_KEYMAPS or context.region.type not in {'WINDOW', 'PREVIEW'}:
+                return {'PASS_THROUGH'}
+            style = _right_style(prefs, is_2d=True)
+            if style is None:
+                return {'PASS_THROUGH'}
+            self._pan = style == 'ZBRUSH'
+            prop = 'zbrush_alt_right_release_2d' if self._pan else 'maya_alt_right_release_2d'
+            self._switch_on_release = prefs is None or getattr(prefs, prop)
+
+        self._image = context.area.type == 'IMAGE_EDITOR' and context.region.type == 'WINDOW'
+        self._clip = (context.area.type == 'CLIP_EDITOR' and context.region.type == 'WINDOW'
+                      and context.space_data.view == 'CLIP')
+        if self._image or self._clip:
+            ops = bpy.ops.image if self._image else bpy.ops.clip
+            if not ops.view_pan.poll() or (not self.click_keymap and not ops.view_zoom.poll()):
+                return {'PASS_THROUGH'}
+        elif not bpy.ops.view2d.pan.poll() or (not self.click_keymap and not bpy.ops.view2d.zoom.poll()):
+            return {'PASS_THROUGH'}
+
+        self._last = event.mouse_x, event.mouse_y
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if event.type == 'RIGHTMOUSE' and event.value == 'RELEASE':
+            if self._threshold is not None:
+                return _right_click_2d(context, self.click_keymap)
+            return {'FINISHED'}
+        if event.type in {'WINDOW_DEACTIVATE', 'ESC'} or not self.poll(context):
+            return {'CANCELLED', 'PASS_THROUGH'}
+
+        moving = event.type == 'MOUSEMOVE'
+        alt_up = event.type in {'LEFT_ALT', 'RIGHT_ALT'} and event.value == 'RELEASE'
+        if self._switch_on_release and not event.alt and (alt_up or moving):
+            self._pan = not self._pan
+            self._switch_on_release = False
+            if alt_up:
+                self._last = event.mouse_x, event.mouse_y
+        if not moving:
+            return {'PASS_THROUGH'} if event.type.startswith('TIMER') else {'RUNNING_MODAL'}
+
+        x, y = self._last
+        dx, dy = event.mouse_x - x, event.mouse_y - y
+        if self._threshold is not None:
+            if max(abs(dx), abs(dy)) <= self._threshold:
+                return {'RUNNING_MODAL'}
+            self._threshold = None
+        self._last = event.mouse_x, event.mouse_y
+        if self._pan:
+            if self._image:
+                zx, zy = context.space_data.zoom
+                if zx and zy:
+                    bpy.ops.image.view_pan(offset=(-dx / zx, -dy / zy))
+            elif self._clip:
+                zoom = getattr(context.space_data, 'zoom_percentage', 100) / 100
+                if zoom:
+                    bpy.ops.clip.view_pan(offset=(-dx / zoom, -dy / zoom))
+            else:
+                bpy.ops.view2d.pan(deltax=-dx, deltay=-dy)
+        else:
+            inputs = context.preferences.inputs
+            delta = dx if inputs.view_zoom_axis == 'HORIZONTAL' else dy
+            if inputs.invert_mouse_zoom:
+                delta = -delta
+            if delta:
+                self._zoom(context.region, 2 ** (max(-300, min(300, delta)) / 150))
+        return {'RUNNING_MODAL'}
+
+    def _zoom(self, region, factor):
+        if self._image or self._clip:
+            ops = bpy.ops.image if self._image else bpy.ops.clip
+            ops.view_zoom(factor=factor, use_cursor_init=False)
+            return
+        # View2D takes the amount to trim from each edge in view units.
+        # Blender enforces the editor's axis locks (e.g. timeline height).
+        view = region.view2d
+        x0, y0 = view.region_to_view(0, 0)
+        x1, y1 = view.region_to_view(region.width, region.height)
+        scale = (1 - 1 / factor) * 0.5
+        bpy.ops.view2d.zoom(deltax=(x1 - x0) * scale, deltay=(y1 - y0) * scale,
+                            use_cursor_init=False)
 
 
 class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
@@ -394,39 +569,68 @@ class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     # A fresh wrapper is needed when resuming native navigation: its modal
-    # handler must be added after the new native handler, just as at RMB press.
+    # handler must be added after the new native handler.
     resume_mode: bpy.props.EnumProperty(
         items=(('START', "Start", ""), ('PAN', "Pan", ""), ('ZOOM', "Zoom", "")),
         default='START',
         options={'HIDDEN', 'SKIP_SAVE'},
     )
+    middle_mouse_stage: bpy.props.EnumProperty(
+        items=(('NONE', "Right Mouse", ""), ('WAIT', "Middle Mouse Press", ""),
+               ('DRAG', "Middle Mouse Drag", "")),
+        default='NONE',
+        options={'HIDDEN', 'SKIP_SAVE'},
+    )
+    axis_switched: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
         return (
             context.scene is not None
             and context.scene.maya_nav_enabled
+            and context.area is not None and context.area.type == 'VIEW_3D'
+            and context.region is not None and context.region.type == 'WINDOW'
             and bpy.ops.view3d.zoom.poll()
         )
 
     def invoke(self, context, event):
         addon = context.preferences.addons.get(__package__)
-        self._zbrush_style = addon is not None and addon.preferences.zbrush_alt_right_mouse
+        prefs = addon.preferences if addon else None
+        middle_mouse = self.middle_mouse_stage != 'NONE'
+        self._button = 'MIDDLEMOUSE' if middle_mouse else 'RIGHTMOUSE'
+        self._waiting = self.middle_mouse_stage == 'WAIT'
+        style = _right_style(prefs, is_2d=False)
+        self._zbrush_style = not middle_mouse and (self.resume_mode != 'START' or style == 'ZBRUSH')
+        prop = 'zbrush_alt_right_release_3d' if self._zbrush_style else 'maya_alt_right_release_3d'
+        self._switch_on_release = not middle_mouse and (
+            self.resume_mode != 'START' or prefs is None or getattr(prefs, prop)
+        )
         self._axis_origin = None
-        if self.resume_mode == 'START' and event.alt and event.ctrl:
-            if (not self._zbrush_style or not addon.preferences.zbrush_ctrl_axis_switch
-                    or context.area.type != 'VIEW_3D' or context.region.type != 'WINDOW'):
+        self._axis_switched = self.axis_switched
+        if middle_mouse:
+            self._axis_enabled = _style_enabled(prefs, 'MAYA') and (prefs is None or prefs.ctrl_alt_middle_axis)
+        else:
+            self._axis_enabled = _style_enabled(prefs, 'ZBRUSH') and prefs.zbrush_ctrl_axis_switch
+        self._can_resume_middle_pan = not middle_mouse or prefs is None or prefs.alt_middle_mouse_pan
+
+        if self.resume_mode == 'START' and not middle_mouse and event.alt and event.shift:
+            if not self._axis_enabled:
                 return {'PASS_THROUGH'}
-            self._axis_origin = (event.mouse_x, event.mouse_y)
-            self._axis_switched = False
+            self._start_axis(event)
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
+        if self._waiting:
+            # Leave the native Alt+MMB click and the impending drag in place.
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL', 'PASS_THROUGH'}
+        if self.resume_mode == 'START' and not middle_mouse and style is None:
+            return {'PASS_THROUGH'}
         self._mode = (
             self.resume_mode if self.resume_mode != 'START'
-            else ('PAN' if self._zbrush_style else 'ZOOM')
+            else ('PAN' if middle_mouse or self._zbrush_style else 'ZOOM')
         )
         self._switched = self.resume_mode == 'ZOOM' and self._zbrush_style
-        self._needs_rmb_confirm = self.resume_mode != 'START'
+        self._needs_confirm = self.resume_mode != 'START'
         operator = bpy.ops.view3d.move if self._mode == 'PAN' else bpy.ops.view3d.zoom
         result = operator('INVOKE_DEFAULT')
         if 'RUNNING_MODAL' not in result:
@@ -440,29 +644,54 @@ class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
         if self._axis_origin is not None:
             return self._modal_axis_switch(context, event)
 
-        if event.type == 'RIGHTMOUSE' and event.value == 'RELEASE':
-            if self._needs_rmb_confirm:
-                # Resumed/switched native operators were not invoked by RMB press.
-                self._pass_native_action(context, self._native_keymap_name(), 'CONFIRM', event)
+        if event.type == self._button and event.value == 'RELEASE':
+            if self._waiting:
+                return {'CANCELLED', 'PASS_THROUGH'}
+            if self._needs_confirm:
+                # A resumed native operator was invoked by a modifier release.
+                _pass_native_action(context, self._native_keymap_name(), 'CONFIRM', event)
             return {'FINISHED', 'PASS_THROUGH'}
 
         if event.type == 'WINDOW_DEACTIVATE' or (event.type == 'ESC' and event.value == 'PRESS'):
             return {'FINISHED', 'PASS_THROUGH'}
 
         if (
-            not self._switched
-            and event.type in {'LEFT_ALT', 'RIGHT_ALT'}
+            self._axis_enabled and not self._axis_switched
+            and (self._waiting or (
+                self._mode == 'PAN' and (self._button == 'MIDDLEMOUSE' or self._zbrush_style)
+            ))
+            and event.alt and event.type in _SHIFT_KEYS and event.value == 'PRESS'
+        ):
+            self._start_axis(event)
+            if self._waiting:
+                self._waiting = False
+                return {'RUNNING_MODAL'}
+            # End the native pan at its current position before handling the drag.
+            _pass_native_action(context, self._native_keymap_name(), 'CONFIRM', event)
+            return {'PASS_THROUGH'}
+
+        if self._waiting:
+            if (
+                (event.type == self._button and event.value == 'CLICK_DRAG')
+                or (event.type in _ALT_KEYS and event.value == 'RELEASE' and not event.alt)
+            ):
+                return {'CANCELLED', 'PASS_THROUGH'}
+            return {'PASS_THROUGH'}
+
+        if (
+            self._switch_on_release and not self._switched
+            and event.type in _ALT_KEYS
             and event.value == 'RELEASE'
             and not event.alt
         ):
             if self._zbrush_style:
-                self._pass_native_action(context, 'View3D Move Modal', 'SWITCH_TO_ZOOM', event)
+                _pass_native_action(context, 'View3D Move Modal', 'SWITCH_TO_ZOOM', event)
                 self._mode = 'ZOOM'
             else:
-                self._pass_native_action(context, 'View3D Zoom Modal', 'SWITCH_TO_MOVE', event)
+                _pass_native_action(context, 'View3D Zoom Modal', 'SWITCH_TO_MOVE', event)
                 self._mode = 'PAN'
             self._switched = True
-            self._needs_rmb_confirm = True
+            self._needs_confirm = True
 
         # PASS_THROUGH alone lets the next modal handler receive the event.
         return {'PASS_THROUGH'}
@@ -470,8 +699,11 @@ class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
     def _native_keymap_name(self):
         return 'View3D Move Modal' if self._mode == 'PAN' else 'View3D Zoom Modal'
 
+    def _start_axis(self, event):
+        self._axis_origin = event.mouse_x, event.mouse_y
+
     def _modal_axis_switch(self, context, event):
-        if event.type == 'RIGHTMOUSE' and event.value == 'RELEASE':
+        if event.type == self._button and event.value == 'RELEASE':
             return {'FINISHED'}
         if event.type == 'WINDOW_DEACTIVATE' or (event.type == 'ESC' and event.value == 'PRESS'):
             return {'CANCELLED', 'PASS_THROUGH'}
@@ -479,22 +711,28 @@ class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
         if not self.poll(context):
             return {'FINISHED', 'PASS_THROUGH'}
 
-        # Releasing Ctrl returns to pan without requiring another RMB press.
-        # Releasing Alt still switches to zoom, preserving the ZBrush gesture.
+        # Releasing Shift resumes panning with the current mouse button held.
+        # Releasing Alt still switches to zoom for the ZBrush gesture.
         if event.type.startswith('TIMER'):
             return {'PASS_THROUGH'}
 
         is_drag = event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'}
         is_modifier_release = (
-            event.type in {'LEFT_ALT', 'RIGHT_ALT', 'LEFT_CTRL', 'RIGHT_CTRL'}
+            event.type in _ALT_KEYS | _SHIFT_KEYS
             and event.value == 'RELEASE'
         )
-        if (is_modifier_release or is_drag) and (not event.alt or not event.ctrl):
-            mode = 'PAN' if event.alt else 'ZOOM'
-            bpy.ops.maya_nav.zoom_or_pan('INVOKE_DEFAULT', resume_mode=mode)
+        if (is_modifier_release or is_drag) and (not event.alt or not event.shift):
+            if self._can_resume_middle_pan:
+                middle_mouse = self._button == 'MIDDLEMOUSE'
+                mode = 'PAN' if middle_mouse or event.alt else 'ZOOM'
+                bpy.ops.maya_nav.zoom_or_pan(
+                    'INVOKE_DEFAULT', resume_mode=mode,
+                    middle_mouse_stage='DRAG' if middle_mouse else 'NONE',
+                    axis_switched=self._axis_switched,
+                )
             return {'FINISHED'}
 
-        # Only a new RMB press arms another switch, even after smooth view ends.
+        # Only a new mouse press arms another switch, even after smooth view ends.
         if is_drag and not self._axis_switched:
             start_x, start_y = self._axis_origin
             dx, dy = event.mouse_x - start_x, event.mouse_y - start_y
@@ -516,31 +754,26 @@ class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
         # Timers must still reach Blender (e.g. smooth view animation).
         return {'RUNNING_MODAL'}
 
-    @staticmethod
-    def _pass_native_action(context, keymap_name, action, event):
-        # Native modal maps are shared. Add the rule for this event dispatch only,
-        # in the built-in layer so it does not become a saved user shortcut.
-        keyconfigs = context.window_manager.keyconfigs
-        keymap = keyconfigs.default.keymaps[keymap_name]
-        item = keymap.keymap_items.new_modal(action, event.type, event.value, any=True)
+
+def _pass_native_action(context, keymap_name, action, event):
+    # Native modal maps are shared. Add the rule for this event dispatch only,
+    # in the built-in layer so it does not become a saved user shortcut.
+    keyconfigs = context.window_manager.keyconfigs
+    keymap = keyconfigs.default.keymaps[keymap_name]
+    item = keymap.keymap_items.new_modal(action, event.type, event.value, any=True)
+    keyconfigs.update()
+
+    def remove_rule():
+        keymap.keymap_items.remove(item)
         keyconfigs.update()
 
-        def remove_rule():
-            keymap.keymap_items.remove(item)
-            keyconfigs.update()
-
-        bpy.app.timers.register(remove_rule)
+    bpy.app.timers.register(remove_rule)
 
 
 def _remove_keymaps():
-    # Remove only the bindings owned by this add-on, not the native keymap.
-    for bindings in (
-        _right_mouse_orbit_keymaps, _alt_left_keymaps, _alt_middle_pan_keymaps,
-        _alt_right_mouse_keymaps, _axis_keymaps,
-    ):
-        for keymap, item in bindings:
-            keymap.keymap_items.remove(item)
-        bindings.clear()
+    for keymap, item, _option in _keymaps:
+        keymap.keymap_items.remove(item)
+    _keymaps.clear()
 
 
 def set_enabled(enabled):
@@ -550,10 +783,10 @@ def set_enabled(enabled):
     _remove_keymaps()
     if enabled and keyconfigs.addon:
         _register_keymaps(keyconfigs.addon)
-        _set_alt_left_active(True)
-        _set_alt_middle_pan_active(True)
-        _set_alt_right_mouse_active(True)
-    keyconfigs.update()
+        addon = bpy.context.preferences.addons.get(__package__)
+        _sync_keymaps(addon.preferences if addon else None, bpy.context)
+    else:
+        keyconfigs.update()
 
 
 def update_enabled(scene, context):
@@ -574,10 +807,11 @@ def draw_nav_button(self, context):
     row.prop(scene, "maya_nav_enabled", text="Viewport Nav", toggle=True)
     addon = context.preferences.addons.get(__package__)
     if addon is not None:
-        index = _get_navigation_type(addon.preferences)
+        label = next(label for style, label, _description, _value in _NAVIGATION_TYPES
+                     if style == addon.preferences.navigation_type)
         row.operator(
             MAYANAV_OT_switch_navigation_type.bl_idname,
-            text=_NAVIGATION_TYPES_WITH_CUSTOM[index][1],
+            text=label,
             icon='ARROW_LEFTRIGHT',
         )
 
@@ -586,12 +820,25 @@ _CLASSES = (
     MAYANAV_Preferences,
     MAYANAV_OT_switch_navigation_type,
     MAYANAV_OT_right_mouse_orbit,
+    MAYANAV_OT_navigate_2d,
     MAYANAV_OT_zoom_or_pan,
 )
 
 
+def _bind(keymap, operator, button, value, option, **modifiers):
+    item = keymap.keymap_items.new(operator, button, value, **modifiers)
+    _keymaps.append((keymap, item, option))
+    return item
+
+
+def _bind_right_pan(keymap):
+    item = _bind(keymap, MAYANAV_OT_navigate_2d.bl_idname, 'RIGHTMOUSE', 'PRESS',
+                 'zbrush_right_pan_2d', head=True)
+    item.properties.click_keymap = keymap.name
+
+
 def _register_keymaps(kc):
-    # Mode maps handle their own right click before the general viewport map.
+    # Mode maps can handle right click before the general viewport map.
     keymap_names = dict.fromkeys((
         _PAINT_FACE_KEYMAP, _PAINT_VERTEX_KEYMAP, 'Paint Curve',
         *_VIEW3D_MODE_KEYMAPS.values(), *_VIEW3D_COMMON_KEYMAPS,
@@ -599,64 +846,112 @@ def _register_keymaps(kc):
     for name in keymap_names:
         space_type = 'VIEW_3D' if name in {'3D View', '3D View Generic'} else 'EMPTY'
         keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
-        item = keymap.keymap_items.new(
-            MAYANAV_OT_right_mouse_orbit.bl_idname, 'RIGHTMOUSE', 'PRESS', head=True
-        )
-        _right_mouse_orbit_keymaps.append((keymap, item))
-
-    for name, space_type, operator in _GENERAL_ALT_LEFT + _ANIMATION_ALT_LEFT:
-        keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
-        item = keymap.keymap_items.new(operator, 'LEFTMOUSE', 'CLICK_DRAG', alt=True)
-        _alt_left_keymaps.append((keymap, item))
-
-    # 3D 和 2D 编辑器中的 Alt+中键平移与 Alt+右键操作。
-    for name, space_type, pan, zoom in (
-        ('3D View', 'VIEW_3D', 'view3d.move', MAYANAV_OT_zoom_or_pan.bl_idname),
-        ('View2D', 'EMPTY', 'view2d.pan', 'view2d.zoom'),
-        ('Image', 'IMAGE_EDITOR', 'image.view_pan', 'image.view_zoom'),
-    ):
-        keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
-        middle = keymap.keymap_items.new(pan, 'MIDDLEMOUSE', 'CLICK_DRAG', alt=True)
-        _alt_middle_pan_keymaps.append((keymap, middle))
-        right = keymap.keymap_items.new(zoom, 'RIGHTMOUSE', 'PRESS', alt=True)
-        _alt_right_mouse_keymaps.append((keymap, right))
+        _bind(keymap, MAYANAV_OT_right_mouse_orbit.bl_idname, 'RIGHTMOUSE', 'PRESS',
+              'sculpt_right_mouse_orbit', head=True)
 
     view = kc.keymaps['3D View']
-    # Brush modes can consume Ctrl+Alt+RMB before the general viewport map.
+    _bind(view, 'view3d.rotate', 'LEFTMOUSE', 'CLICK_DRAG', 'alt_left_mouse_orbit', alt=True)
+    middle_watch = _bind(view, MAYANAV_OT_zoom_or_pan.bl_idname, 'MIDDLEMOUSE', 'PRESS',
+                         'ctrl_alt_middle_axis', alt=True)
+    middle_watch.properties.middle_mouse_stage = 'WAIT'
+    middle_pan = _bind(view, MAYANAV_OT_zoom_or_pan.bl_idname, 'MIDDLEMOUSE', 'CLICK_DRAG',
+                       'alt_middle_mouse_pan', alt=True)
+    middle_pan.properties.middle_mouse_stage = 'DRAG'
+    _bind(view, MAYANAV_OT_zoom_or_pan.bl_idname, 'RIGHTMOUSE', 'PRESS',
+          'alt_right_3d', alt=True, head=True)
+
+    for name, space_type, pan in _PAN_2D_KEYMAPS:
+        keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
+        _bind(keymap, pan, 'LEFTMOUSE', 'CLICK_DRAG', 'maya_alt_left_pan_2d', alt=True)
+        # These regions don't always install the shared View2D handlers.
+        if name in {'Image', 'Clip Editor', 'Preview'}:
+            _bind_right_pan(keymap)
+
+    for name, space_type in (
+        ('View2D', 'EMPTY'),
+        ('View2D Buttons List', 'EMPTY'),
+        ('Sequencer Channels', 'SEQUENCE_EDITOR'),
+    ):
+        _bind_right_pan(kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW'))
+
+    # The paint-mode map handles RMB before the Image editor map. The 2D
+    # operator's poll leaves the shared 3D texture-paint handler alone.
+    _bind_right_pan(kc.keymaps['Image Paint'])
+
+    # Use the native image and clip operators in their own editors.
+    for name, space_type, pan in (
+        ('View2D', 'EMPTY', 'view2d.pan'),
+        ('Image', 'IMAGE_EDITOR', 'image.view_pan'),
+        ('Clip Editor', 'CLIP_EDITOR', 'clip.view_pan'),
+        ('Node Editor', 'NODE_EDITOR', 'view2d.pan'),
+    ):
+        keymap = kc.keymaps.new(name=name, space_type=space_type, region_type='WINDOW')
+        # The compositor's native backdrop move starts on Alt+MMB press.
+        # Handle the same event ahead of it while Maya 2D panning is enabled.
+        is_node_editor = space_type == 'NODE_EDITOR'
+        _bind(keymap, pan, 'MIDDLEMOUSE', 'PRESS' if is_node_editor else 'CLICK_DRAG',
+              'maya_alt_middle_pan_2d', alt=True, head=is_node_editor)
+        _bind(keymap, MAYANAV_OT_navigate_2d.bl_idname, 'RIGHTMOUSE', 'PRESS',
+              'alt_right_2d', alt=True, head=True)
+
     for name in ('3D View', 'Sculpt', 'Vertex Paint', 'Image Paint', 'Grease Pencil Draw Mode'):
-        km = kc.keymaps[name]
-        direct = km.keymap_items.new(
-            MAYANAV_OT_zoom_or_pan.bl_idname, 'RIGHTMOUSE', 'PRESS', alt=True, ctrl=True, head=True
-        )
-        _alt_right_mouse_keymaps.append((km, direct))
-    addon = bpy.context.preferences.addons.get(__package__)
-    middle_axis_enabled = addon is None or addon.preferences.ctrl_alt_middle_axis
+        _bind(kc.keymaps[name], MAYANAV_OT_zoom_or_pan.bl_idname, 'RIGHTMOUSE', 'PRESS',
+              'zbrush_ctrl_axis_switch', alt=True, shift=True, head=True)
     for direction, axis in (
         ('NORTH', 'TOP'), ('SOUTH', 'BOTTOM'), ('EAST', 'RIGHT'), ('WEST', 'LEFT'),
     ):
-        item = view.keymap_items.new("view3d.view_axis", 'MIDDLEMOUSE', 'CLICK_DRAG', alt=True, ctrl=True)
-        _axis_keymaps.append((view, item))
-        item.active = middle_axis_enabled
+        item = _bind(view, 'view3d.view_axis', 'MIDDLEMOUSE', 'CLICK_DRAG',
+                     'ctrl_alt_middle_axis', alt=True, shift=True)
         item.direction = direction
         item.properties.type = axis
         item.properties.relative = True
 
 
+def _migrate_preferences(prefs):
+    if prefs.is_property_set("navigation_type"):
+        return
+
+    # Before 1.6 the style was inferred from the combined checkbox values.
+    legacy_zbrush = prefs.is_property_set("zbrush_alt_right_mouse") and prefs.zbrush_alt_right_mouse
+    defaults = {
+        "alt_left_mouse_orbit": True,
+        "alt_middle_mouse_pan": True,
+        "maya_alt_right_mouse": not legacy_zbrush,
+        "ctrl_alt_middle_axis": not legacy_zbrush,
+        "sculpt_right_mouse_orbit": False,
+        "zbrush_alt_right_mouse": legacy_zbrush,
+        "zbrush_ctrl_axis_switch": legacy_zbrush,
+    }
+    legacy = {key: getattr(prefs, key) if prefs.is_property_set(key) else default
+              for key, default in defaults.items()}
+    maya_keys = tuple(key for key in legacy if key in _MAYA_OPTIONS)
+    zbrush_keys = tuple(key for key in legacy if key in _ZBRUSH_OPTIONS)
+    maya_count = sum(legacy[key] for key in maya_keys)
+    zbrush_count = sum(legacy[key] for key in zbrush_keys)
+    if maya_count == len(maya_keys) and not zbrush_count:
+        prefs.navigation_type = 'MAYA'
+    elif zbrush_count == len(zbrush_keys) and not maya_count:
+        prefs.navigation_type = 'ZBRUSH'
+    else:
+        prefs.navigation_type = 'CUSTOM'
+
+    # Restore defaults in an inactive group. Copy previous choices to the
+    # corresponding 2D gesture when the group was active before migration.
+    for style, keys in (('MAYA', maya_keys), ('ZBRUSH', zbrush_keys)):
+        for key in keys:
+            setattr(prefs, key, legacy[key] if _style_enabled(prefs, style) else True)
+    prefs.maya_alt_left_pan_2d = prefs.alt_left_mouse_orbit
+    prefs.maya_alt_middle_pan_2d = prefs.alt_middle_mouse_pan
+    prefs.maya_alt_right_2d = prefs.maya_alt_right_mouse
+    prefs.zbrush_alt_right_2d = prefs.zbrush_alt_right_mouse
+
+
 def register():
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
-
-    # Older preferences selected ZBrush by enabling its checkbox alone.
     addon = bpy.context.preferences.addons.get(__package__)
     if addon is not None:
-        prefs = addon.preferences
-        if prefs.zbrush_alt_right_mouse and not prefs.is_property_set("maya_alt_right_mouse"):
-            prefs.maya_alt_right_mouse = False
-        # Upgrade existing ZBrush preferences without changing explicit choices.
-        if not prefs.is_property_set("zbrush_ctrl_axis_switch"):
-            prefs.zbrush_ctrl_axis_switch = prefs.zbrush_alt_right_mouse
-        if not prefs.is_property_set("ctrl_alt_middle_axis"):
-            prefs.ctrl_alt_middle_axis = not prefs.zbrush_alt_right_mouse
+        _migrate_preferences(addon.preferences)
     bpy.types.TOPBAR_HT_upper_bar.append(draw_nav_button)
 
 
