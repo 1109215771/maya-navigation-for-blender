@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Viewport Navigation",
     "author": "Liya",
-    "version": (1, 6, 5),
+    "version": (1, 6, 6),
     "blender": (4, 2, 0),
     "location": "Topbar",
     "description": "提供 Maya 和 ZBrush 风格的 3D 与 2D 视图导航",

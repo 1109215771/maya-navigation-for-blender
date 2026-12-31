@@ -419,6 +419,8 @@ def _invoke_right_click(context, names, excluded=()):
 
 
 def _right_click_2d(context, keymap):
+    if keymap == 'UV Editor':
+        return _invoke_right_click(context, ('UV Editor', 'Image', 'Image Generic', 'View2D'))
     if keymap == 'Image Paint':
         # Clone and stencil operations need a fresh press and drag.
         return _invoke_right_click(
@@ -540,27 +542,34 @@ class MAYANAV_OT_navigate_2d(bpy.types.Operator):
             else:
                 bpy.ops.view2d.pan(deltax=-dx, deltay=-dy)
         else:
-            inputs = context.preferences.inputs
-            delta = dx if inputs.view_zoom_axis == 'HORIZONTAL' else dy
-            if inputs.invert_mouse_zoom:
-                delta = -delta
-            if delta:
-                self._zoom(context.region, 2 ** (max(-300, min(300, delta)) / 150))
+            self._zoom(context, dx, dy)
         return {'RUNNING_MODAL'}
 
-    def _zoom(self, region, factor):
+    def _zoom(self, context, dx, dy):
+        region = context.region
+        inputs = context.preferences.inputs
+        # In the F-Curve canvas, mouse movement controls the two axes independently.
+        if context.area.ui_type != 'FCURVES' or region.type != 'WINDOW':
+            dx = dy = dx if inputs.view_zoom_axis == 'HORIZONTAL' else dy
+        if not (dx or dy):
+            return
+        if inputs.invert_mouse_zoom:
+            dx, dy = -dx, -dy
+        factor_x, factor_y = (2 ** (max(-300, min(300, delta)) / 150) for delta in (dx, dy))
         if self._image or self._clip:
             ops = bpy.ops.image if self._image else bpy.ops.clip
-            ops.view_zoom(factor=factor, use_cursor_init=False)
+            ops.view_zoom(factor=factor_x, use_cursor_init=False)
             return
         # View2D takes the amount to trim from each edge in view units.
         # Blender enforces the editor's axis locks (e.g. timeline height).
         view = region.view2d
         x0, y0 = view.region_to_view(0, 0)
         x1, y1 = view.region_to_view(region.width, region.height)
-        scale = (1 - 1 / factor) * 0.5
-        bpy.ops.view2d.zoom(deltax=(x1 - x0) * scale, deltay=(y1 - y0) * scale,
-                            use_cursor_init=False)
+        bpy.ops.view2d.zoom(
+            deltax=(x1 - x0) * (1 - 1 / factor_x) * 0.5,
+            deltay=(y1 - y0) * (1 - 1 / factor_y) * 0.5,
+            use_cursor_init=False,
+        )
 
 
 class MAYANAV_OT_zoom_or_pan(bpy.types.Operator):
@@ -868,6 +877,8 @@ def _register_keymaps(kc):
             _bind_right_pan(keymap)
 
     for name, space_type in (
+        # In mesh edit mode the UV context menu consumes RMB before Image.
+        ('UV Editor', 'EMPTY'),
         ('View2D', 'EMPTY'),
         ('View2D Buttons List', 'EMPTY'),
         ('Sequencer Channels', 'SEQUENCE_EDITOR'),
